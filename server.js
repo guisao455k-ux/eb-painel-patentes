@@ -46,6 +46,26 @@ if (!SESSION_SECRET || SESSION_SECRET.length < 24) {
   console.warn("[central] SESSION_SECRET ausente/curto: defina uma chave longa em produção.");
 }
 
+// Leitura offline do DataStore real via Roblox Open Cloud (somente leitura).
+// A chave fica SOMENTE no backend (env do Render); nunca no navegador,
+// no GitHub ou no chat. Sem chave, a Central funciona como antes: registro
+// só aparece depois que o jogador sincroniza online pela bridge do jogo.
+// ROBLOX_OPEN_CLOUD_BASE_URL existe para testes (mock local); em produção
+// fica no padrão https://apis.roblox.com.
+const OPEN_CLOUD = {
+  apiKey: (process.env.ROBLOX_OPEN_CLOUD_API_KEY || "").trim(),
+  universeId: (process.env.ROBLOX_UNIVERSE_ID || "10795369870").trim(),
+  dataStore: (process.env.ROBLOX_DATASTORE_NAME || "EB_PatentesDJ").trim(),
+  baseUrl: (process.env.ROBLOX_OPEN_CLOUD_BASE_URL || "https://apis.roblox.com").trim().replace(/\/$/, ""),
+};
+const openCloudConfigured = Boolean(
+  OPEN_CLOUD.apiKey && !OPEN_CLOUD.apiKey.startsWith("COLE_") &&
+  OPEN_CLOUD.universeId && OPEN_CLOUD.dataStore
+);
+if (!openCloudConfigured) {
+  console.warn("[central] Open Cloud não configurado: leitura offline do DataStore desligada (registro só via sincronização online).");
+}
+
 // ---------------------------------------------------------------------------
 // Hierarquia REAL do jogo (lida de ServerStorage.Modules.DJ no RuStudio):
 // Civil = n 0; índices 1..23 do DJ (1 Recruta ... 18 Marechal, 19 Sócio,
@@ -236,6 +256,93 @@ function sanitizeDivisions(input) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Roblox Open Cloud — leitura offline do DataStore real (EB_PatentesDJ)
+// GET /cloud/v2/universes/{universe}/data-stores/{dataStore}/entries/{userId}
+// Escopo global (sem scope na URL). Somente LEITURA: escrita continua pela
+// fila/bridge do jogo, que valida a hierarquia de novo dentro do Roblox.
+// ---------------------------------------------------------------------------
+function openCloudError(message, status = null) {
+  const e = new Error(message);
+  e.code = "OPEN_CLOUD_ERROR";
+  e.status = status;
+  return e;
+}
+async function fetchGameRecord(userId, fetchImpl = fetch) {
+  if (!openCloudConfigured) return null; // não configurado: nem chama a API
+  const url = `${OPEN_CLOUD.baseUrl}/cloud/v2/universes/${encodeURIComponent(OPEN_CLOUD.universeId)}` +
+    `/data-stores/${encodeURIComponent(OPEN_CLOUD.dataStore)}/entries/${encodeURIComponent(String(userId))}`;
+  let r;
+  try {
+    r = await fetchImpl(url, {
+      headers: { "x-api-key": OPEN_CLOUD.apiKey, accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (err) {
+    throw openCloudError(`Falha de rede/timeout ao consultar o Open Cloud: ${err.message}`);
+  }
+  if (r.status === 404) return { found: false };
+  if (!r.ok) throw openCloudError(`Open Cloud respondeu HTTP ${r.status}.`, r.status);
+  let data;
+  try { data = await r.json(); } catch { throw openCloudError("Open Cloud retornou JSON inválido."); }
+  // Formatos possíveis: {value: {...}} ou o objeto direto; número puro é o
+  // formato legado do DJ ({n: numero}).
+  let raw = data && typeof data === "object" && "value" in data ? data.value : data;
+  if (raw === null || raw === undefined) return { found: false };
+  if (typeof raw === "number") raw = { n: raw, cdp: 0, divisoes: {} };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw openCloudError("Registro do DataStore em formato inesperado.");
+  }
+  const n = Number(raw.n);
+  if (!Number.isInteger(n) || n < 0 || n > 23) {
+    throw openCloudError(`Índice de patente fora da hierarquia do jogo: ${raw.n}`);
+  }
+  const cdpRaw = Number(raw.cdp ?? 0);
+  const cdp = Number.isFinite(cdpRaw) && cdpRaw > 0 ? Math.floor(cdpRaw) : 0;
+  const divisoes = sanitizeDivisions(raw.divisoes);
+  // Legado dv/dr: divisão única guardada fora do mapa divisoes.
+  if (!Object.keys(divisoes).length && DIVISIONS.includes(raw.dv)) {
+    const indice = Number(raw.dr);
+    if (Number.isInteger(indice) && indice >= 1 && indice <= 5) divisoes[raw.dv] = indice;
+  }
+  return { found: true, n, cdp, divisoes };
+}
+
+// Consulta o DataStore real para quem ainda não tem registro local
+// confirmado. Retorna {row, erro}: em erro de consulta o dado local fica
+// intacto e quem chama expõe registroStatus "erro". Nunca sobrescreve
+// alteração local pendente na fila (queued/sent): mantém aguardando.
+async function refreshFromOpenCloud(row) {
+  if (!row || !openCloudConfigured) return { row, erro: false };
+  if (row.record_status === "encontrado") return { row, erro: false };
+  const pending = db.prepare(
+    "SELECT 1 FROM actions WHERE target_id=? AND status IN ('queued','sent') LIMIT 1"
+  ).get(row.user_id);
+  if (pending) return { row, erro: false };
+  let rec;
+  try {
+    rec = await fetchGameRecord(row.user_id);
+  } catch (err) {
+    console.error("[open-cloud]", err.message);
+    return { row, erro: true };
+  }
+  if (!rec) return { row, erro: false };
+  const t = now();
+  if (!rec.found) {
+    // 404 de verdade: sem registro no DataStore do jogo.
+    db.prepare("UPDATE players SET record_status='nao_encontrado', has_local_assignment=0, synced_at=?, updated_at=? WHERE user_id=?")
+      .run(t, t, row.user_id);
+    return { row: getPlayer.get(row.user_id), erro: false };
+  }
+  const isOwner = row.user_id === OWNER_ID;
+  const rank = isOwner ? RANK_BY_NAME.get("Dono") : RANKS[rec.n];
+  db.prepare(`UPDATE players SET rank_name=?, rank_level=?, divisions=?, cdp=?,
+      record_status='encontrado', synced_at=?, has_local_assignment=0, updated_at=?
+    WHERE user_id=?`)
+    .run(rank.name, rank.level, JSON.stringify(rec.divisoes), rec.cdp, t, t, row.user_id);
+  return { row: getPlayer.get(row.user_id), erro: false };
+}
+
 function ensurePlayer({ id, username, displayName = null, avatarUrl = null, verified = 0 }) {
   const userId = Number(id);
   let row = getPlayer.get(userId);
@@ -267,13 +374,16 @@ function ensurePlayer({ id, username, displayName = null, avatarUrl = null, veri
   return row;
 }
 
-function publicPlayer(row) {
+function publicPlayer(row, statusOverride = null) {
   if (!row) return null;
-  const status = RECORD_STATUS[row.record_status] ? row.record_status : "nao_encontrado";
+  const storedStatus = RECORD_STATUS[row.record_status] ? row.record_status : "nao_encontrado";
+  const status = RECORD_STATUS[statusOverride] ? statusOverride : storedStatus;
   // Aguardando só expõe valores se houve atribuição registrada na Central;
   // jogador online sem dados do jogo continua sem patente inventada.
-  const hasRecord = status === "encontrado" ||
-    (status === "aguardando_sincronizacao" && Boolean(row.has_local_assignment));
+  // No status "erro" (falha ao consultar o Roblox) o dado local existente
+  // continua exposto: erro de consulta nunca apaga registro.
+  const hasRecord = storedStatus === "encontrado" ||
+    (storedStatus === "aguardando_sincronizacao" && Boolean(row.has_local_assignment));
   const rank = RANK_BY_NAME.get(row.rank_name) || RANKS[0];
   const divisions = sanitizeDivisions(JSON.parse(row.divisions || "{}"));
   return {
@@ -392,8 +502,10 @@ function bridgeAuth(req, res, next) {
 // ---------------------------------------------------------------------------
 // Roblox APIs públicas (username -> ID permanente, avatar)
 // ---------------------------------------------------------------------------
+// Base configurável só para testes com mock local; produção usa o padrão.
+const ROBLOX_USERS_BASE = (process.env.ROBLOX_USERS_BASE_URL || "https://users.roblox.com").trim().replace(/\/$/, "");
 async function robloxUserByUsername(username) {
-  const r = await fetch("https://users.roblox.com/v1/usernames/users", {
+  const r = await fetch(`${ROBLOX_USERS_BASE}/v1/usernames/users`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ usernames: [username], excludeBannedUsers: false }),
@@ -427,7 +539,8 @@ async function robloxAvatar(userId) {
 // Rotas públicas / OAuth
 // ---------------------------------------------------------------------------
 app.get("/health", (_req, res) => res.json({
-  ok: true, service: "EB Patentes API", oauthConfigured, bridgeConfigured: BRIDGE_SECRET.length >= 24,
+  ok: true, service: "EB Patentes API", oauthConfigured,
+  bridgeConfigured: BRIDGE_SECRET.length >= 24, openCloudConfigured,
 }));
 
 app.get("/api/meta", (_req, res) => res.json({
@@ -534,7 +647,12 @@ app.get("/api/me", requireLogin, async (req, res) => {
       row = getPlayer.get(row.user_id);
     }
   }
-  res.json({ player: { ...publicPlayer(row), isAdmin: isAdminRow(row) } });
+  // Sem registro local: tenta ler o DataStore real via Open Cloud, para
+  // quem já tem patente no jogo não precisar entrar online para sincronizar.
+  const refreshed = await refreshFromOpenCloud(row);
+  row = refreshed.row;
+  const player = publicPlayer(row, refreshed.erro ? "erro" : null);
+  res.json({ player: { ...player, isAdmin: isAdminRow(row) } });
 });
 
 // ---------------------------------------------------------------------------
@@ -548,10 +666,18 @@ app.get("/api/admin/search", requireLogin, requireAdmin, async (req, res) => {
   try {
     const user = await robloxUserByUsername(username);
     const avatarUrl = await robloxAvatar(user.id);
-    const row = ensurePlayer({
+    let row = ensurePlayer({
       id: user.id, username: user.name, displayName: user.displayName || user.name, avatarUrl, verified: 0,
     });
-    const player = publicPlayer(row);
+    // Registro local ausente/aguardando: consulta o DataStore real offline.
+    const refreshed = await refreshFromOpenCloud(row);
+    row = refreshed.row;
+    const player = publicPlayer(row, refreshed.erro ? "erro" : null);
+    if (refreshed.erro) {
+      return res.status(502).json({
+        error: RECORD_STATUS.erro, registroStatus: "erro", player,
+      });
+    }
     res.json({ player, registroStatus: player.registroStatus, message: player.registroMensagem });
   } catch (e) {
     if (e.code === "ROBLOX_ERROR") {
@@ -561,14 +687,34 @@ app.get("/api/admin/search", requireLogin, requireAdmin, async (req, res) => {
   }
 });
 
-app.get("/api/admin/player/:id", requireLogin, requireAdmin, (req, res) => {
-  const row = getPlayer.get(Number(req.params.id));
+app.get("/api/admin/player/:id", requireLogin, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  let row = Number.isInteger(id) && id > 0 ? getPlayer.get(id) : null;
+  if (!row && openCloudConfigured && Number.isInteger(id) && id > 0) {
+    // Sem cadastro local: só cria a ficha se o DataStore real tiver registro.
+    try {
+      const rec = await fetchGameRecord(id);
+      if (rec?.found) {
+        row = ensurePlayer({ id, username: `Roblox${id}`, verified: 0 });
+      }
+    } catch (err) {
+      console.error("[open-cloud]", err.message);
+      return res.status(502).json({ error: RECORD_STATUS.erro, registroStatus: "erro" });
+    }
+  }
   if (!row) {
     return res.status(404).json({
       error: RECORD_STATUS.nao_encontrado, registroStatus: "nao_encontrado",
     });
   }
-  const player = publicPlayer(row);
+  const refreshed = await refreshFromOpenCloud(row);
+  row = refreshed.row;
+  const player = publicPlayer(row, refreshed.erro ? "erro" : null);
+  if (refreshed.erro) {
+    return res.status(502).json({
+      error: RECORD_STATUS.erro, registroStatus: "erro", player,
+    });
+  }
   res.json({ player, registroStatus: player.registroStatus, message: player.registroMensagem });
 });
 

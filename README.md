@@ -250,22 +250,58 @@ CDP guardam `de`/`para` equivalentes) e data/hora (`createdAt` + `data` ISO).
 | `CORS_ORIGIN` | `https://guisao455k-ux.github.io` (só se usar cópia no Pages) |
 | `DATABASE_PATH` | `/tmp/central-patentes.sqlite` no plano free |
 | `NODE_VERSION` | `22` |
-| `ROBLOX_OPEN_CLOUD_API_KEY` | **Futuro/opcional** — só se a rota Open Cloud for adotada; nunca no chat, navegador ou GitHub |
+| `ROBLOX_OPEN_CLOUD_API_KEY` | Chave Open Cloud **somente leitura** do DataStore (opcional; sem ela, registro só via sincronização online). Nunca no chat, navegador ou GitHub |
+| `ROBLOX_UNIVERSE_ID` | `10795369870` (padrão no código) |
+| `ROBLOX_DATASTORE_NAME` | `EB_PatentesDJ` (padrão no código) |
 
-### Roblox Open Cloud — o que o Gui precisaria criar (se essa rota for usada)
+### Roblox Open Cloud — leitura offline do DataStore (implementada)
 
 Place `132320579715583`, Universe `10795369870`.
 
-1. Creator Dashboard → **Open Cloud → API Keys** → criar chave restrita ao
-   universe `10795369870`, apenas com os escopos de **DataStore** necessários
-   (leitura/escrita de entries) — nada além disso.
-2. Colocar a chave **somente** na variável `ROBLOX_OPEN_CLOUD_API_KEY` do
-   Render, pelo painel. Nunca colar no chat, no site ou no repositório.
-3. O DataStore real é `EB_PatentesDJ`, chave `tostring(userId)`, schema
-   `{n, cdp, divisoes, dv/dr, f, cf}`. Mesmo assim, a integração atual usa
-   a ponte com o servidor do jogo (`DJ_Dono`), que aplica as regras de
-   hierarquia do próprio jogo — escrever direto no DataStore por Open
-   Cloud pularia essas validações.
+**Para que serve:** quem já tem patente no jogo mas nunca entrou online com
+a Central ligada aparecia como "Registro não encontrado" (ex.: Sub-Criador
+que não sincronizou). Com a chave configurada, a busca administrativa, a
+consulta de jogador e o `/api/me` leem o registro real direto do DataStore
+`EB_PatentesDJ` (chave `tostring(userId)`, schema
+`{n, cdp, divisoes = {sigla = indice 1..5}, dv/dr legado, f, cf}`; número
+puro é o formato legado `{n = numero}`) via
+`GET https://apis.roblox.com/cloud/v2/universes/{universe}/data-stores/{dataStore}/entries/{userId}`
+com header `x-api-key`, escopo global, timeout de 5s.
+
+Regras da leitura:
+
+- **Somente leitura.** Escrita continua pela fila/bridge do jogo
+  (`DJ_Dono`), que valida a hierarquia de novo dentro do Roblox — escrever
+  direto no DataStore pularia essas validações.
+- Achou registro → grava local como `encontrado`/sincronizado (patente pelo
+  índice: `0` = Civil real, `23` = Sub-Criadores; Dono continua Dono).
+- `404` → `nao_encontrado` de verdade. Erro HTTP/rede → status `erro`
+  ("Erro ao consultar o Roblox.") **sem apagar** o dado local existente.
+- Alteração local pendente na fila (`queued`/`sent`) **não** é
+  sobrescrita: mantém `aguardando_sincronizacao` até o jogo aplicar.
+- Sem chave configurada, nada muda: `/health` mostra
+  `openCloudConfigured: false` e o registro só vem da sincronização online.
+
+**Como criar a chave (Gui, uma vez só):**
+
+1. Creator Dashboard → **Open Cloud → API Keys** → **Create API Key**.
+2. Nome livre (ex.: `Central de Patentes - leitura`). Em **Access
+   Permissions**, adicione o universe `10795369870` com escopo **somente
+   leitura de DataStore** — `universe-datastores.objects:read` ou o
+   equivalente de leitura que a tela mostrar. Não dê escopo de escrita nem
+   de outros sistemas.
+3. **IP allowlist:** deixe sem restrição ou `0.0.0.0/0` — o Render free
+   muda de IP, então travar por IP quebraria a leitura.
+4. **Validade:** a mais longa disponível (a chave é só de leitura e fica
+   guardada no Render).
+5. Copie a chave e coloque **somente** na variável
+   `ROBLOX_OPEN_CLOUD_API_KEY` do serviço `eb-patentes-api` no Render
+   (Environment), pelo painel. Nunca cole no chat, no site, no navegador
+   ou no GitHub. `ROBLOX_UNIVERSE_ID` e `ROBLOX_DATASTORE_NAME` já têm os
+   valores certos como padrão.
+6. Depois do redeploy, confira `https://eb-patentes-api.onrender.com/health`
+   com `openCloudConfigured: true` e busque um jogador com patente que
+   esteja offline: deve aparecer a patente real com "Registro encontrado.".
 
 ### O que falta para fechar a integração real
 
@@ -290,7 +326,13 @@ deploy foi feito nesta etapa de ajustes.
 
 ### Testes desta etapa
 
-`npm test` — **79 passaram, 0 falharam** (Node local): sem registro, Civil
+`npm test` — **90 passaram, 0 falharam** (Node local; Open Cloud testado
+com mock HTTP local, sem chave real e sem rede externa): sem chave
+`openCloudConfigured: false`; com chave, busca admin lê Sub-Criador offline
+(`n = 23`, divisões validadas), `404` → não encontrado de verdade, número
+legado → patente pelo índice, erro `500` → status `erro` sem apagar local,
+alteração pendente na fila não é sobrescrita, `/api/me` lê Civil real
+offline — além de: sem registro, Civil
 real, patente intermediária, Sócio/Vice/Presidente/[E-D]/Sub-Criador/Criador
 com acesso, Marechal barrado, igual permitido, acima e mesmo nível negados,
 auto-promoção negada, CDP só [E-D]+, teto de posto de divisão igual ao
