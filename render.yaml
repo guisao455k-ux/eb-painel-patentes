@@ -3,23 +3,32 @@ services:
     name: eb-patentes-api
     runtime: node
     plan: free
-    rootDir: backend
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
+      # Plano free não tem disco persistente: o SQLite vive em /tmp e
+      # pode resetar quando o serviço reiniciar (ver README).
       - key: DATABASE_PATH
-        value: /tmp/eb-patentes.sqlite
-      - key: ROBLOX_BRIDGE_SECRET
-        sync: false
-      - key: JWT_SECRET
-        generateValue: true
-      - key: CORS_ORIGIN
-        sync: false
+        value: /tmp/central-patentes.sqlite
       - key: OWNER_USER_ID
         value: "4416411445"
-        
-      - key: NODE_VERSION        
-        value: "22"
+      - key: ROBLOX_REDIRECT_URI
+        value: https://eb-patentes-api.onrender.com/oauth/callback
+      - key: CORS_ORIGIN
+        value: https://guisao455k-ux.github.io
+      - key: SESSION_SECRET
+        generateValue: true
+      # Preencher no painel do Render (nunca commitar valores reais):
+      - key: ROBLOX_CLIENT_ID
+        sync: false
+      - key: ROBLOX_CLIENT_SECRET
+        sync: false
+      - key: ROBLOX_BRIDGE_SECRET
+        sync: false
+      - key: ADMIN_USER_IDS
+        sync: false
