@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0d0a1a">
+  <meta name="description" content="Central de Patentes do Exército Brasileiro no Roblox — patente, divisões e CDP com login oficial Roblox.">
+  <title>Central de Patentes — Exército Brasileiro</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="Central de Patentes">
+      <span class="brand-mark"><span>EB</span><i></i></span>
+      <span class="brand-copy"><strong>EXÉRCITO BRASILEIRO</strong><small>CENTRAL DE PATENTES</small></span>
+    </a>
+    <div class="top-actions">
+      <span class="status"><i></i> SISTEMA INSTITUCIONAL</span>
+      <button id="logoutBtn" class="quiet-btn hidden" type="button">Sair <span>↗</span></button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Login -->
+    <section id="authView" class="auth-layout">
+      <div class="intro">
+        <div class="eyebrow"><span class="eyebrow-line"></span> AMBIENTE INSTITUCIONAL</div>
+        <h1>Disciplina.<br><em>Hierarquia.</em><br>Excelência.</h1>
+        <p class="intro-text">A central oficial de patentes, divisões e CDP do Exército Brasileiro. Identificação segura pela sua conta Roblox, sem código na bio e sem senha.</p>
+        <div class="intro-foot"><span class="seal">✦</span><span>ACESSO RESTRITO A CONTAS VERIFICADAS</span></div>
+      </div>
+      <section class="auth-card">
+        <div class="card-kicker">IDENTIFICAÇÃO OFICIAL</div>
+        <h2>Entrar na Central</h2>
+        <p class="muted">Você será levado ao site oficial do Roblox para autorizar a identificação. A Central recebe apenas seu ID, username e avatar — nunca sua senha.</p>
+        <ol class="steps">
+          <li><span>01</span><div><strong>Clique em Entrar com Roblox</strong><small>Redirecionamento seguro OAuth 2.0.</small></div></li>
+          <li><span>02</span><div><strong>Autorize no Roblox</strong><small>Confira o endereço: apis.roblox.com.</small></div></li>
+          <li><span>03</span><div><strong>Volte automaticamente</strong><small>Seu painel abre com patente e divisões.</small></div></li>
+        </ol>
+        <a id="loginBtn" class="primary-btn" href="/oauth/login">Entrar com Roblox <span>→</span></a>
+        <p id="authMessage" class="message" role="status"></p>
+        <div class="security-note"><span>⌑</span> Login oficial Roblox (OAuth 2.0 + PKCE). Sua senha nunca é solicitada nem passa por este site.</div>
+      </section>
+    </section>
+
+    <!-- Painel -->
+    <section id="dashboardView" class="dashboard hidden">
+      <aside class="sidebar">
+        <div class="side-label">NAVEGAÇÃO</div>
+        <button class="nav-item active" type="button" data-view="overview"><span class="nav-icon">▦</span> Visão geral</button>
+        <button id="navAdmin" class="nav-item hidden" type="button" data-view="admin"><span class="nav-icon">◈</span> Administração</button>
+        <button id="navAudit" class="nav-item hidden" type="button" data-view="audit"><span class="nav-icon">☰</span> Auditoria</button>
+        <div class="side-bottom">
+          <div class="mini-seal">EB</div>
+          <div><strong>Central EB</strong><small>Conexão autenticada</small></div>
+        </div>
+      </aside>
+
+      <div class="main-panel">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-line"></span> PAINEL DO MILITAR</div>
+            <h1 id="pageTitle">Visão geral</h1>
+            <p class="muted">Sua ficha oficial na hierarquia do Exército Brasileiro.</p>
+          </div>
+          <div class="account-chip">
+            <img id="accountAvatar" class="avatar-img hidden" alt="Avatar Roblox">
+            <div class="avatar" id="avatarInitial">?</div>
+            <div><strong id="accountName">Carregando…</strong><small id="accountRole">Conta verificada</small></div>
+            <span class="verified" title="Identidade confirmada pelo Roblox">✓</span>
+          </div>
+        </div>
+
+        <div id="viewOverview">
+          <div class="stats-grid">
+            <article class="stat-card"><span class="stat-label">PATENTE ATUAL</span><strong id="myRank">—</strong><small>Hierarquia geral</small></article>
+            <article class="stat-card"><span class="stat-label">DIVISÕES</span><strong id="myDivisions">—</strong><small>Vínculos simultâneos</small></article>
+            <article class="stat-card"><span class="stat-label">CDP</span><strong id="myCdp">—</strong><small>Tempo registrado</small></article>
+          </div>
+          <section class="panel-card">
+            <div class="card-kicker">FICHA DO MILITAR</div>
+            <dl class="ficha">
+              <div><dt>Username</dt><dd id="fUsername">—</dd></div>
+              <div><dt>Display Name</dt><dd id="fDisplay">—</dd></div>
+              <div><dt>ID da conta Roblox</dt><dd id="fId">—</dd></div>
+              <div><dt>Status de verificação</dt><dd id="fVerified">—</dd></div>
+              <div><dt>Divisões</dt><dd id="fDivisions">—</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <div id="viewAdmin" class="hidden">
+          <section class="admin-panel">
+            <div class="section-heading">
+              <div><div class="card-kicker">GESTÃO DE PESSOAL</div><h2>Gerenciar jogador</h2>
+              <p class="muted">Permissões e teto de hierarquia são validados no servidor. Alterações são registradas na auditoria e enfileiradas para o jogo.</p></div>
+              <span class="access-pill">ACESSO AUTORIZADO</span>
+            </div>
+            <form id="searchForm" class="search-row">
+              <div class="search-field"><span>⌕</span>
+                <input id="playerSearch" placeholder="Pesquisar username Roblox" maxlength="20" autocomplete="off">
+                <button type="submit" aria-label="Pesquisar">→</button>
+              </div>
+            </form>
+            <p id="adminMessage" class="message" role="status"></p>
+            <div id="playerResult" class="player-result hidden"></div>
+
+            <div id="actionArea" class="action-area hidden">
+              <div class="selected-player">
+                <img id="targetAvatar" class="avatar-img small hidden" alt="Avatar do jogador">
+                <div class="avatar small" id="targetInitial">?</div>
+                <div><strong id="targetName">Jogador</strong><small id="targetMeta">—</small></div>
+                <button id="clearTarget" class="text-btn" type="button">Trocar</button>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="rankSelect">Patente geral</label>
+                  <select id="rankSelect"></select>
+                  <button id="applyRank" class="primary-btn small-btn" type="button">Aplicar patente</button>
+                </div>
+                <div class="field">
+                  <label for="cdpInput">CDP (0–720)</label>
+                  <input id="cdpInput" type="number" min="0" max="720" step="1">
+                  <button id="applyCdp" class="primary-btn small-btn" type="button">Aplicar CDP</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Divisões (independentes da patente geral)</label>
+                <div id="divisionChips" class="chips"></div>
+                <div class="division-add">
+                  <select id="divisionSelect"></select>
+                  <select id="divisionIndice" aria-label="Posto na divisão">
+                    <option value="1">Posto 1</option><option value="2">Posto 2</option>
+                    <option value="3">Posto 3</option><option value="4">Posto 4</option>
+                    <option value="5">Posto 5 (máx.)</option>
+                  </select>
+                  <button id="addDivision" class="primary-btn small-btn" type="button">Adicionar divisão</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div id="viewAudit" class="hidden">
+          <section class="panel-card">
+            <div class="section-heading">
+              <div><div class="card-kicker">REGISTRO OFICIAL</div><h2>Auditoria</h2>
+              <p class="muted">Quem alterou o quê, e quando.</p></div>
+              <button id="refreshAudit" class="quiet-btn" type="button">Atualizar</button>
+            </div>
+            <div id="auditList" class="audit-list"><p class="muted">Carregando…</p></div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">Central de Patentes · Exército Brasileiro (Roblox) · Identidade confirmada via OAuth oficial</footer>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
