@@ -47,8 +47,12 @@ if (!SESSION_SECRET || SESSION_SECRET.length < 24) {
 }
 
 // ---------------------------------------------------------------------------
-// Hierarquia (do menor para o maior). [E-D] roxo-claro, abaixo apenas de
-// Sub-Criadores e Dono, conforme pedido do Gui.
+// Hierarquia REAL do jogo (lida de ServerStorage.Modules.DJ no RuStudio):
+// Civil = n 0; índices 1..23 do DJ (1 Recruta ... 18 Marechal, 19 Sócio,
+// 20 Vice-Presidente, 21 Presidente, 22 [E-D], 23 Sub-Criadores);
+// Dono = [D-J] Dono do Jogo, n 255 no jogo. NÃO existem Comandante,
+// Comandante-Geral, Superintendente, Diretor-Geral nem Diretor no jogo:
+// atribuir essas patentes faria DJ.achar retornar nil na fila.
 // ---------------------------------------------------------------------------
 const RANKS = [
   ["Civil", "#9aa3b2"],
@@ -70,21 +74,38 @@ const RANKS = [
   ["General de Divisão", "#8a56e6"],
   ["General de Exército", "#974be6"],
   ["Marechal", "#a842e0"],
-  ["Comandante", "#b83fd8"],
-  ["Comandante-Geral", "#c73cc9"],
-  ["Superintendente", "#d63ab4"],
-  ["Diretor-Geral", "#e2389e"],
-  ["Diretor", "#ea3a86"],
   ["Sócio", "#f04a6e"],
   ["Vice-Presidente", "#f45a54"],
   ["Presidente", "#f97316"],
   ["[E-D] Equipe de Desenvolvimento", "#c4b5fd"], // roxo-claro
   ["Sub-Criadores", "#a78bfa"],
   ["Dono", "#facc15"],
-].map(([name, color], level) => ({ name, color, level }));
+].map(([name, color], level) => ({ name, color, level: name === "Dono" ? 255 : level }));
 const RANK_BY_NAME = new Map(RANKS.map((r) => [r.name, r]));
 const ED_LEVEL = RANK_BY_NAME.get("[E-D] Equipe de Desenvolvimento").level;
 const OWNER_LEVEL = RANK_BY_NAME.get("Dono").level;
+const SOCIO_LEVEL = RANK_BY_NAME.get("Sócio").level;
+// Quem pode usar comandos de atribuição: Sócio, Vice-Presidente, Presidente,
+// [E-D], Sub-Criadores e Criador/Dono (mais IDs extras em ADMIN_USER_IDS,
+// que continuam sujeitos ao teto pela patente real do ator).
+const ADMIN_MIN_LEVEL = SOCIO_LEVEL;
+// Teto de posto de divisão IGUAL ao jogo (DJ_Dono.aplicarDivisao):
+// staff >= 19 (Sócio+) e teto = clamp(staff - 18, 1, 5):
+// Sócio 1, Vice-Presidente 2, Presidente 3, [E-D] 4, Sub-Criadores 5,
+// Dono 5. Sem regra de "posto próprio maior": o jogo rejeitaria.
+function divisionPostCeiling(actor) {
+  if (actor.user_id === OWNER_ID) return 5;
+  if (actor.rank_level < SOCIO_LEVEL) return 0;
+  return Math.min(5, Math.max(1, actor.rank_level - 18));
+}
+// Status do registro vindo do jogo. Sem sincronização real NÃO existe
+// patente: nunca inventar Civil/Recruta para quem não tem registro.
+const RECORD_STATUS = {
+  encontrado: "Registro encontrado.",
+  nao_encontrado: "Registro não encontrado.",
+  aguardando_sincronizacao: "Aguardando sincronização.",
+  erro: "Erro ao consultar o Roblox.",
+};
 const DIVISIONS = ["BAC", "CIE", "CIGS", "BPE", "BFESP", "OF", "GD", "EB"];
 const CDP_MAX = 720; // horas, mesmo teto do backend anterior
 
@@ -105,6 +126,9 @@ CREATE TABLE IF NOT EXISTS players(
   divisions TEXT NOT NULL DEFAULT '{}',
   cdp INTEGER NOT NULL DEFAULT 0,
   verified INTEGER NOT NULL DEFAULT 0,
+  record_status TEXT NOT NULL DEFAULT 'nao_encontrado',
+  synced_at INTEGER,
+  has_local_assignment INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -146,6 +170,29 @@ CREATE TABLE IF NOT EXISTS audit(
   created_at INTEGER NOT NULL
 );
 `);
+
+// Migração para bancos criados antes do status de registro.
+{
+  const cols = db.prepare("PRAGMA table_info(players)").all().map((c) => c.name);
+  if (!cols.includes("record_status")) {
+    db.exec("ALTER TABLE players ADD COLUMN record_status TEXT NOT NULL DEFAULT 'nao_encontrado'");
+  }
+  if (!cols.includes("synced_at")) db.exec("ALTER TABLE players ADD COLUMN synced_at INTEGER");
+  if (!cols.includes("has_local_assignment")) {
+    db.exec("ALTER TABLE players ADD COLUMN has_local_assignment INTEGER NOT NULL DEFAULT 0");
+  }
+}
+
+// Migração para a hierarquia real do DJ: corrige rank_level gravado com a
+// escala antiga (que tinha 5 patentes inexistentes no jogo) e marca quem
+// estava numa dessas patentes como sem registro, até o jogo sincronizar.
+{
+  const upd = db.prepare("UPDATE players SET rank_level=? WHERE rank_name=? AND rank_level<>?");
+  for (const r of RANKS) upd.run(r.level, r.name, r.level);
+  const names = RANKS.map((r) => `'${r.name.replace(/'/g, "''")}'`).join(",");
+  db.exec(`UPDATE players SET record_status='nao_encontrado', has_local_assignment=0
+           WHERE rank_name NOT IN (${names}) AND user_id <> ${Number(OWNER_ID) || 0}`);
+}
 
 const now = () => Math.floor(Date.now() / 1000);
 const sha256 = (v) => crypto.createHash("sha256").update(String(v)).digest("hex");
@@ -196,9 +243,14 @@ function ensurePlayer({ id, username, displayName = null, avatarUrl = null, veri
     const isOwner = userId === OWNER_ID;
     upsertPlayer.run({
       id: userId, username: String(username), displayName, avatarUrl,
+      // Placeholder interno apenas; sem registro sincronizado a API expõe
+      // patente null + status nao_encontrado (nunca Civil fictício).
       rankName: isOwner ? "Dono" : "Civil", rankLevel: isOwner ? OWNER_LEVEL : 0,
       divisions: "{}", cdp: 0, verified, now: now(),
     });
+    if (isOwner) {
+      db.prepare("UPDATE players SET record_status='encontrado', synced_at=? WHERE user_id=?").run(now(), userId);
+    }
   } else {
     upsertPlayer.run({
       id: userId, username: String(username), displayName, avatarUrl,
@@ -217,6 +269,11 @@ function ensurePlayer({ id, username, displayName = null, avatarUrl = null, veri
 
 function publicPlayer(row) {
   if (!row) return null;
+  const status = RECORD_STATUS[row.record_status] ? row.record_status : "nao_encontrado";
+  // Aguardando só expõe valores se houve atribuição registrada na Central;
+  // jogador online sem dados do jogo continua sem patente inventada.
+  const hasRecord = status === "encontrado" ||
+    (status === "aguardando_sincronizacao" && Boolean(row.has_local_assignment));
   const rank = RANK_BY_NAME.get(row.rank_name) || RANKS[0];
   const divisions = sanitizeDivisions(JSON.parse(row.divisions || "{}"));
   return {
@@ -224,18 +281,24 @@ function publicPlayer(row) {
     username: row.username,
     displayName: row.display_name || row.username,
     avatarUrl: row.avatar_url || null,
-    patente: row.rank_name,
-    patenteNivel: row.rank_level,
-    patenteCor: rank.color,
-    divisoes: Object.entries(divisions).map(([sigla, indice]) => ({ sigla, indice })),
-    cdp: row.cdp,
+    // Sem registro real: patente/divisões/CDP são null, nunca um padrão inventado.
+    patente: hasRecord ? row.rank_name : null,
+    patenteNivel: hasRecord ? row.rank_level : null,
+    patenteCor: hasRecord ? rank.color : "#9aa3b2",
+    divisoes: hasRecord ? Object.entries(divisions).map(([sigla, indice]) => ({ sigla, indice })) : [],
+    cdp: hasRecord ? row.cdp : null,
+    registroStatus: status,
+    registroMensagem: RECORD_STATUS[status],
+    sincronizadoEm: row.synced_at || null,
     verificado: Boolean(row.verified),
     dono: row.user_id === OWNER_ID,
     atualizadoEm: row.updated_at,
   };
 }
 const isAdminRow = (row) =>
-  Boolean(row) && (row.user_id === OWNER_ID || row.rank_level >= ED_LEVEL || ADMIN_IDS.has(String(row.user_id)));
+  Boolean(row) && (row.user_id === OWNER_ID ||
+    (row.record_status === "encontrado" && row.rank_level >= ADMIN_MIN_LEVEL) ||
+    ADMIN_IDS.has(String(row.user_id)));
 
 // ---------------------------------------------------------------------------
 // HTTP / segurança
@@ -314,7 +377,7 @@ function requireLogin(req, res, next) {
 }
 function requireAdmin(req, res, next) {
   if (!isAdminRow(req.player)) {
-    return res.status(403).json({ error: "Acesso restrito à administração ([E-D] ou superior)." });
+    return res.status(403).json({ error: "Acesso restrito à administração (Sócio ou superior)." });
   }
   next();
 }
@@ -335,10 +398,18 @@ async function robloxUserByUsername(username) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ usernames: [username], excludeBannedUsers: false }),
   });
-  if (!r.ok) throw new Error("Não foi possível consultar o Roblox agora.");
+  if (!r.ok) {
+    const e = new Error(RECORD_STATUS.erro);
+    e.code = "ROBLOX_ERROR";
+    throw e;
+  }
   const data = await r.json();
   const u = data.data?.[0];
-  if (!u) throw new Error("Nome de usuário Roblox não encontrado.");
+  if (!u) {
+    const e = new Error("Nome de usuário Roblox não encontrado.");
+    e.code = "ROBLOX_USER_NOT_FOUND";
+    throw e;
+  }
   return u;
 }
 async function robloxAvatar(userId) {
@@ -364,6 +435,11 @@ app.get("/api/meta", (_req, res) => res.json({
   patentes: RANKS,
   divisoes: DIVISIONS,
   cdpMax: CDP_MAX,
+  atribuicaoMinima: "Sócio",
+  regraAtribuicao: "Administrador só atribui patente igual ou inferior à sua; auto-promoção é proibida.",
+  tetoPostoDivisao: { "Sócio": 1, "Vice-Presidente": 2, "Presidente": 3, "[E-D] Equipe de Desenvolvimento": 4, "Sub-Criadores": 5, "Dono": 5 },
+  cdpMinimo: "[E-D] Equipe de Desenvolvimento",
+  remocaoDivisaoSuportada: false,
 }));
 
 app.get("/oauth/login", (req, res) => {
@@ -475,16 +551,25 @@ app.get("/api/admin/search", requireLogin, requireAdmin, async (req, res) => {
     const row = ensurePlayer({
       id: user.id, username: user.name, displayName: user.displayName || user.name, avatarUrl, verified: 0,
     });
-    res.json({ player: publicPlayer(row) });
+    const player = publicPlayer(row);
+    res.json({ player, registroStatus: player.registroStatus, message: player.registroMensagem });
   } catch (e) {
-    res.status(404).json({ error: e.message || "Jogador não encontrado." });
+    if (e.code === "ROBLOX_ERROR") {
+      return res.status(502).json({ error: RECORD_STATUS.erro, registroStatus: "erro" });
+    }
+    res.status(404).json({ error: e.message || "Jogador não encontrado.", registroStatus: "nao_encontrado" });
   }
 });
 
 app.get("/api/admin/player/:id", requireLogin, requireAdmin, (req, res) => {
   const row = getPlayer.get(Number(req.params.id));
-  if (!row) return res.status(404).json({ error: "Jogador ainda não cadastrado na Central." });
-  res.json({ player: publicPlayer(row) });
+  if (!row) {
+    return res.status(404).json({
+      error: RECORD_STATUS.nao_encontrado, registroStatus: "nao_encontrado",
+    });
+  }
+  const player = publicPlayer(row);
+  res.json({ player, registroStatus: player.registroStatus, message: player.registroMensagem });
 });
 
 app.get("/api/admin/audit", requireLogin, requireAdmin, (req, res) => {
@@ -494,22 +579,32 @@ app.get("/api/admin/audit", requireLogin, requireAdmin, (req, res) => {
     audit: rows.map((r) => ({
       id: r.id, actorId: r.actor_id, actorName: r.actor_name,
       targetId: r.target_id, targetName: r.target_name, action: r.action,
-      details: JSON.parse(r.details || "{}"), createdAt: r.created_at,
+      details: JSON.parse(r.details || "{}"),
+      patenteAnterior: JSON.parse(r.details || "{}").patenteAnterior ?? null,
+      patenteNova: JSON.parse(r.details || "{}").patenteNova ?? null,
+      createdAt: r.created_at, data: new Date(r.created_at * 1000).toISOString(),
     })),
   });
 });
 
-// Teto de permissão: ninguém altera quem está acima ou no mesmo nível;
-// [E-D] só abaixo de Sub-Criadores/Dono; Dono protegido de terceiros;
-// ninguém concede a patente Dono pelo painel.
+// Teto de permissão (regra do Gui): administrador só atribui patente IGUAL
+// ou inferior à sua. Sócio não dá Presidente; Presidente não dá
+// Sub-Criador; Sub-Criador não dá Criador; Criador/Dono atribui qualquer
+// patente. Como no jogo (DJ_Dono.agir), alvo no mesmo nível ou acima é
+// bloqueado — só gerencia abaixo. Auto-promoção/auto-alteração
+// é proibida para não-Dono (o Dono já é o máximo e é protegido de terceiros).
 function permissionError(actor, target, newRankLevel = null) {
   const actorIsOwner = actor.user_id === OWNER_ID;
   if (target.user_id === OWNER_ID && !actorIsOwner) return "O Dono é protegido contra alterações de terceiros.";
-  if (newRankLevel !== null && newRankLevel >= OWNER_LEVEL) return "A patente Dono não pode ser concedida pelo painel.";
+  if (actor.user_id === target.user_id && !actorIsOwner) {
+    return "Auto-promoção proibida: você não pode alterar a própria patente, divisão ou CDP.";
+  }
   if (actorIsOwner) return null;
-  if (target.rank_level >= actor.rank_level) return "Você não pode alterar quem está no seu nível ou acima.";
-  if (newRankLevel !== null && newRankLevel >= actor.rank_level) {
-    return "Você só pode atribuir patentes abaixo da sua.";
+  if (target.record_status === "encontrado" && target.rank_level >= actor.rank_level) {
+    return "Você só pode gerenciar quem está abaixo de você na hierarquia.";
+  }
+  if (newRankLevel !== null && newRankLevel > actor.rank_level) {
+    return "Você só pode atribuir patente igual ou inferior à sua.";
   }
   return null;
 }
@@ -538,11 +633,26 @@ app.post("/api/admin/action", requireLogin, requireAdmin, (req, res) => {
     if (target.user_id === OWNER_ID) return res.status(403).json({ error: "A patente do Dono não pode ser alterada pelo painel." });
     const err = permissionError(actor, target, rank.level);
     if (err) return res.status(403).json({ error: err });
-    details = { de: target.rank_name, para: rank.name };
-    db.prepare("UPDATE players SET rank_name=?, rank_level=?, updated_at=? WHERE user_id=?")
+    const hadRecord = target.record_status === "encontrado";
+    details = {
+      patenteAnterior: hadRecord ? target.rank_name : null,
+      patenteNova: rank.name,
+      de: hadRecord ? target.rank_name : null,
+      para: rank.name,
+    };
+    db.prepare(`UPDATE players SET rank_name=?, rank_level=?, updated_at=?,
+      record_status=CASE WHEN record_status='encontrado' THEN 'encontrado' ELSE 'aguardando_sincronizacao' END, has_local_assignment=1
+      WHERE user_id=?`)
       .run(rank.name, rank.level, now(), target.user_id);
     queueAction = "definir"; queueValue = rank.name;
   } else if (type === "division_add" || type === "division_remove") {
+    if (type === "division_remove") {
+      // DJ_Dono não tem ação de remover divisão na fila (só "div" aplicar);
+      // enfileirar divremover cairia em agir() e falharia no jogo.
+      return res.status(403).json({
+        error: "Remoção de divisão ainda não suportada pelo jogo. Para rebaixar, atribua um posto menor na mesma divisão.",
+      });
+    }
     const sigla = String(body.sigla || "").toUpperCase();
     if (!DIVISIONS.includes(sigla)) return res.status(400).json({ error: "Divisão inválida." });
     const indice = body.indice === undefined ? 1 : Number(body.indice);
@@ -552,31 +662,41 @@ app.post("/api/admin/action", requireLogin, requireAdmin, (req, res) => {
     const err = permissionError(actor, target);
     if (err) return res.status(403).json({ error: err });
     const divisions = sanitizeDivisions(JSON.parse(target.divisions || "{}"));
+    const ceiling = divisionPostCeiling(actor);
+    const currentPost = divisions[sigla] || null;
     if (type === "division_add") {
-      // Posto máximo de divisão (5 = Criador) só o Dono concede, como no backend anterior.
-      if (indice === 5 && actor.user_id !== OWNER_ID) {
-        return res.status(403).json({ error: "Somente o Dono pode atribuir o posto máximo de divisão." });
+      if (indice > ceiling) {
+        return res.status(403).json({
+          error: `Você só pode atribuir posto de divisão igual ou inferior ao seu teto (${ceiling}) nesta divisão.`,
+        });
       }
       divisions[sigla] = indice;
       queueAction = "div"; queueSigla = sigla; queueIndice = indice;
-      details = { divisao: sigla, posto: indice };
-    } else {
-      delete divisions[sigla];
-      queueAction = "divremover"; queueSigla = sigla;
-      details = { divisao: sigla, removida: true };
+      details = { divisao: sigla, postoAnterior: currentPost, postoNovo: indice, de: currentPost, para: indice };
     }
     // Divisão NUNCA mexe na patente geral (e vice-versa).
-    db.prepare("UPDATE players SET divisions=?, updated_at=? WHERE user_id=?")
+    db.prepare(`UPDATE players SET divisions=?, updated_at=?,
+      record_status=CASE WHEN record_status='encontrado' THEN 'encontrado' ELSE 'aguardando_sincronizacao' END, has_local_assignment=1
+      WHERE user_id=?`)
       .run(JSON.stringify(divisions), now(), target.user_id);
   } else if (type === "cdp") {
+    // Igual ao jogo (DJ_Dono.agir): CDP/semcdp exige chefe.n >= 22 ([E-D]+).
+    if (actor.user_id !== OWNER_ID && actor.rank_level < ED_LEVEL) {
+      return res.status(403).json({
+        error: "CDP só pode ser alterado por [E-D] Equipe de Desenvolvimento ou superior.",
+      });
+    }
     const value = body.action === "semcdp" ? 0 : Number(body.value);
     if (!Number.isInteger(value) || value < 0 || value > CDP_MAX) {
       return res.status(400).json({ error: `CDP deve ser um inteiro entre 0 e ${CDP_MAX}.` });
     }
     const err = permissionError(actor, target);
     if (err) return res.status(403).json({ error: err });
-    details = { de: target.cdp, para: value };
-    db.prepare("UPDATE players SET cdp=?, updated_at=? WHERE user_id=?").run(value, now(), target.user_id);
+    const hadRecord = target.record_status === "encontrado";
+    details = { cdpAnterior: hadRecord ? target.cdp : null, cdpNovo: value, de: hadRecord ? target.cdp : null, para: value };
+    db.prepare(`UPDATE players SET cdp=?, updated_at=?,
+      record_status=CASE WHEN record_status='encontrado' THEN 'encontrado' ELSE 'aguardando_sincronizacao' END, has_local_assignment=1
+      WHERE user_id=?`).run(value, now(), target.user_id);
     queueAction = value === 0 ? "semcdp" : "cdp"; queueValue = String(value);
   }
 
@@ -588,7 +708,7 @@ app.post("/api/admin/action", requireLogin, requireAdmin, (req, res) => {
   audit(actor, target, type, details);
   res.json({
     ok: true,
-    message: "Alteração registrada na Central e enfileirada para o jogo (aplica quando o servidor do jogo sincronizar).",
+    message: "Alteração registrada e enfileirada para o jogo. Aguardando sincronização.",
     player: publicPlayer(getPlayer.get(target.user_id)),
     action: { id: actionId, status: "queued" },
   });
@@ -618,7 +738,24 @@ function handleBridgeSync(req, res) {
     const pending = db.prepare(
       "SELECT 1 FROM actions WHERE target_id=? AND status IN ('queued','sent') LIMIT 1"
     ).get(id);
-    if (pending || id === OWNER_ID) continue;
+    const hasGameData = p.patente !== undefined || p.divisoes !== undefined || p.cdp !== undefined;
+    if (id === OWNER_ID) {
+      db.prepare("UPDATE players SET record_status='encontrado', synced_at=? WHERE user_id=?").run(t, id);
+      continue;
+    }
+    if (!hasGameData) {
+      // Online sem dados de patente/divisão/CDP: não inventa registro.
+      if (row.record_status !== "encontrado") {
+        db.prepare("UPDATE players SET record_status='aguardando_sincronizacao' WHERE user_id=?").run(id);
+      }
+      continue;
+    }
+    if (pending) {
+      // Há comando da Central aguardando aplicar: mantém valores locais,
+      // mas o jogador tem registro real no jogo.
+      db.prepare("UPDATE players SET record_status='encontrado', synced_at=? WHERE user_id=?").run(t, id);
+      continue;
+    }
     const updates = [];
     const params = { id, now: t };
     if (typeof p.patente === "string" && RANK_BY_NAME.has(p.patente) && p.patente !== "Dono") {
@@ -634,9 +771,8 @@ function handleBridgeSync(req, res) {
       updates.push("cdp=@cdp");
       params.cdp = Number(p.cdp);
     }
-    if (updates.length) {
-      db.prepare(`UPDATE players SET ${updates.join(",")}, updated_at=@now WHERE user_id=@id`).run(params);
-    }
+    updates.push("record_status='encontrado'", "synced_at=@now", "has_local_assignment=0");
+    db.prepare(`UPDATE players SET ${updates.join(",")}, updated_at=@now WHERE user_id=@id`).run(params);
     void row;
   }
   for (const done of Array.isArray(body.feitos) ? body.feitos : []) {

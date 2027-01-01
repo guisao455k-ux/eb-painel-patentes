@@ -12,7 +12,7 @@ estava no ar (`eb-painel-patentes`), trocando a verificação por bio pelo OAuth
 
 ```
 server.js                      Backend Node (Express + SQLite)
-public/                        Site (HTML/CSS/JS, tema escuro roxo/lavanda)
+public/                        Site (HTML/CSS/JS, fundo preto/verde escuro)
   index.html  styles.css  app.js  config.js
 roblox/CentralBridge.server.lua  Adaptador de ponte para colar no jogo
 render.yaml                    Blueprint do Render (plano free)
@@ -28,20 +28,32 @@ test/smoke.mjs                 Teste real das rotas (npm test)
 - **Painel do jogador**: avatar, username, Display Name, ID, patente (com a
   cor da hierarquia — **[E-D] em roxo-claro**), todas as divisões, CDP e
   status de verificação.
-- **Hierarquia**: Dono > Sub-Criadores > **[E-D] Equipe de Desenvolvimento** >
-  Presidente > Vice-Presidente > Sócio > Diretor > Diretor-Geral >
-  Superintendente > Comandante-Geral > Comandante > Coronel >
-  Tenente-Coronel > Major > Capitão > … > Recruta > Civil.
+- **Hierarquia real do jogo** (lida de `ServerStorage.Modules.DJ`):
+  Civil (n 0) < Recruta (1) < Soldado (2) < Cabo (3) < 3º Sargento (4) <
+  2º Sargento (5) < 1º Sargento (6) < Subtenente (7) < Aspirante (8) <
+  2º Tenente (9) < 1º Tenente (10) < Capitão (11) < Major (12) <
+  Tenente-Coronel (13) < Coronel (14) < General de Brigada (15) <
+  General de Divisão (16) < General de Exército (17) < Marechal (18) <
+  Sócio (19) < Vice-Presidente (20) < Presidente (21) <
+  **[E-D] Equipe de Desenvolvimento** (22, roxo-claro) <
+  Sub-Criadores (23) < Dono/[D-J] Dono do Jogo (255).
+  **Não existem** Comandante, Comandante-Geral, Superintendente,
+  Diretor-Geral nem Diretor no jogo — foram removidos do site para a fila
+  nunca mandar uma patente que `DJ.achar` não encontra.
 - **Divisões simultâneas**: BAC, CIE, CIGS, BPE, BFESP, OF, GD, EB, cada uma
   com posto 1–5. Patente geral e divisões são independentes: mexer em uma
   nunca altera a outra.
-- **Painel administrativo** ([E-D] ou superior, ou IDs em `ADMIN_USER_IDS`):
+- **Painel administrativo** (Sócio ou superior, ou IDs em `ADMIN_USER_IDS`):
   pesquisar por username (resolve o ID permanente na API pública do Roblox),
-  alterar patente, adicionar/remover divisões uma a uma, alterar CDP
-  (0–720) e consultar a ficha. **Teto de permissão no backend**: ninguém
-  altera quem está no mesmo nível ou acima; [E-D] não ultrapassa
-  Sub-Criadores nem o Dono; o Dono é protegido de terceiros; a patente Dono
-  não é concedida pelo painel; posto máximo de divisão (5) só o Dono concede.
+  alterar patente, adicionar divisões uma a uma, alterar CDP (0–720,
+  **só [E-D] ou superior**, igual ao jogo) e consultar a ficha.
+  **Remoção de divisão não é suportada pelo jogo** (o `DJ_Dono` só tem a
+  ação `div` de aplicar posto): o site bloqueia com mensagem clara em vez
+  de enfileirar um comando que falharia; para rebaixar, atribua um posto
+  menor na mesma divisão. **Teto de permissão no backend** (igual ao
+  `DJ_Dono.agir`): só atribui patente igual ou inferior à sua; alvo no
+  mesmo nível ou acima é bloqueado (só gerencia abaixo); auto-promoção
+  proibida; o Dono é protegido de terceiros. Ver seção "Atualização".
 - **Auditoria**: toda alteração registra quem fez, em quem, o quê e quando
   (aba Auditoria no painel).
 - **Ponte com o jogo**: cada alteração entra numa fila; o script
@@ -102,21 +114,26 @@ O site e a API são servidos pelo mesmo serviço (recomendado — sem CORS):
 
 ## 3. Ligar o jogo
 
-1. No Roblox Studio, crie um **Script** em `ServerScriptService` e cole
-   `roblox/CentralBridge.server.lua`.
-2. Troque `SEGREDO` pelo mesmo valor de `ROBLOX_BRIDGE_SECRET` do Render.
-3. **Game Settings → Security → Allow HTTP Requests** ligado.
-4. **Ligue as funções de aplicação ao seu sistema real** — o adaptador vem
-   com pontos de ligação comentados (`AplicarPatenteGeral`,
-   `AplicarDivisao`, `RemoverDivisao`, `AplicarCDP`) e uma implementação
-   mínima por Attributes que **não** muda tag/cor/patente de verdade.
-   Conecte cada função ao que já existe (`ServerStorage.Modules.DJ`,
-   `ServerScriptService.DJ_Dono`, `ServerScriptService.Etiquetas`),
-   preservando comandos, tags e cores. Enquanto não ligar, o resultado
-   volta para a Central como falha explicada — nada é dado como aplicado
-   sem ser.
-5. Teste controlado: altere uma patente pelo site com o jogador online no
+A ponte **já existe no jogo**, dentro do `ServerScriptService.DJ_Dono`:
+a cada 15s ele faz `POST SITE + "/api/roblox"` com header `x-segredo`,
+enviando `{online = [perfil], feitos = [{id, resultado}]}` e recebendo
+`{fila = [{id, nome, acao, valor, sigla, indice, por}]}`. O perfil é
+`{id, nome, patente, n, cdp, divisoes, dv, dr}` e as ações da fila são
+`div` (aplicar divisão) ou, via `agir()`, `definir`/`cdp`/`semcdp`/
+`recrutar`/`subir`/`descer`/`cf` — exatamente o formato que este backend
+produz e consome. O armazenamento real é o DataStore `EB_PatentesDJ`,
+chave `tostring(userId)`.
+
+1. No `DJ_Dono`, preencher `SITE = "https://eb-patentes-api.onrender.com"`
+   e `SEGREDO` com o mesmo valor de `ROBLOX_BRIDGE_SECRET` do Render
+   (hoje estão vazios/placeholder no jogo).
+2. **Game Settings → Security → Allow HTTP Requests** ligado e place
+   publicado (privado já basta) para DataStore/HTTP funcionarem.
+3. Teste controlado: altere uma patente pelo site com o jogador online no
    jogo e confira a tag/patente dentro do jogo e o status `done` da ação.
+
+`roblox/CentralBridge.server.lua` é um adaptador antigo, anterior à leitura
+dos scripts reais; com a ponte do `DJ_Dono` ele não é necessário.
 
 ## 4. Rodar localmente e testar
 
@@ -127,7 +144,7 @@ npm install
 cp .env.example .env   # preencha; p/ OAuth local cadastre também
                        # http://localhost:3000/oauth/callback no app Roblox
 npm start              # http://localhost:3000
-npm test               # teste real das rotas (33 verificações)
+npm test               # teste real das rotas (79 verificações)
 ```
 
 O `npm test` sobe o servidor sem OAuth, semeia sessões de teste no SQLite e
@@ -157,3 +174,133 @@ resultado da ação e auditoria.
 - A aplicação dentro do jogo só está provada depois de ligar o adaptador
   aos scripts reais (DJ/DJ_Dono/Etiquetas) e testar com jogador online.
   Até lá, alterações valem na Central e ficam enfileiradas com status visível.
+
+---
+
+## Atualização — permissões, registro real e integração pendente
+
+### Quem pode atribuir e teto igual-ou-inferior
+
+Podem usar os comandos de atribuição: **Sócio, Vice-Presidente, Presidente,
+[E-D] Equipe de Desenvolvimento, Sub-Criadores e Criador/Dono** (IDs extras
+em `ADMIN_USER_IDS` abrem o painel, mas o teto continua sendo a patente real
+do ator). Regra obrigatória validada no backend:
+
+- Administrador só atribui patente **igual ou inferior** à sua.
+  Sócio não dá Presidente; Presidente não dá Sub-Criador; Sub-Criador não dá
+  Criador; o Criador/Dono atribui qualquer patente.
+- Alvo no **mesmo nível ou acima** do ator é bloqueado — só gerencia quem
+  está abaixo (igual ao `DJ_Dono.agir`: alvo com `n >= chefe.n` é barrado).
+- **CDP/semcdp só [E-D] ou superior** (`chefe.n >= 22` no jogo); Sócio,
+  Vice-Presidente e Presidente recebem 403 claro.
+- **Auto-promoção proibida**: ator não altera a própria patente, divisão ou
+  CDP (o Dono já é o máximo e é protegido contra terceiros).
+- Patente geral e divisões são independentes; múltiplas divisões simultâneas
+  são preservadas ao alterar qualquer uma delas.
+
+**Teto de posto de divisão igual ao jogo** (`DJ_Dono.aplicarDivisao`,
+`teto = clamp(staff - 18, 1, 5)`): Sócio → posto 1; Vice-Presidente → 2;
+Presidente → 3; [E-D] → 4; Sub-Criadores → 5; Criador/Dono → 5. Não há
+regra de "posto próprio maior" — o jogo é a fonte da verdade e rejeitaria.
+**Remoção de divisão**: o `DJ_Dono` não tem ação de remover na fila (só
+`div` aplicar), então o site bloqueia a remoção com a mensagem "Remoção de
+divisão ainda não suportada pelo jogo" e não enfileira nada.
+
+### Registro real — nada de patente fictícia
+
+Cada jogador tem `registroStatus` na API e na interface:
+
+| Status | Mensagem exibida |
+|---|---|
+| `encontrado` | Registro encontrado. |
+| `nao_encontrado` | Registro não encontrado. |
+| `aguardando_sincronizacao` | Aguardando sincronização. |
+| `erro` | Erro ao consultar o Roblox. |
+
+Sem registro sincronizado do jogo, `patente`, `divisoes` e `cdp` voltam
+`null`/vazios — **nunca Civil ou Recruta inventado**. Busca administrativa
+não cria patente padrão. Atribuir algo a quem não tem registro marca
+`aguardando_sincronizacao` até a bridge confirmar com dados do jogo.
+
+Quando o jogo sincroniza um perfil com patente `"Civil"` e `divisoes: {}`,
+isso é registro real (jogador online lido pelo sistema do jogo) e aparece
+como `encontrado`. **Limitação real do jogo**: o `ler()` do DJ cria
+`{n = 0}` para quem está online e não tem registro (fallback de grupo),
+então um Civil sincronizado pode ser alguém sem registro no DataStore
+`EB_PatentesDJ` (chave `tostring(userId)`, schema
+`{n, cdp, divisoes = {sigla = indice 1..5}, dv/dr legado, f, cf}`) —
+o site não tem como distinguir esse caso do Civil gravado de verdade.
+
+### Auditoria
+
+Toda alteração registra ator (ID e username), afetado (ID e username),
+ação, patente anterior e nova (`patenteAnterior`/`patenteNova`; divisão e
+CDP guardam `de`/`para` equivalentes) e data/hora (`createdAt` + `data` ISO).
+
+### Variáveis de ambiente no Render
+
+| Variável | Valor/uso |
+|---|---|
+| `ROBLOX_CLIENT_ID` / `ROBLOX_CLIENT_SECRET` | App OAuth do Creator Dashboard (secret só no Render) |
+| `ROBLOX_REDIRECT_URI` | `https://eb-patentes-api.onrender.com/oauth/callback` |
+| `SESSION_SECRET` | Chave longa gerada (≥ 24 caracteres) |
+| `ROBLOX_BRIDGE_SECRET` | Segredo da ponte com o jogo (≥ 24; mesmo valor no script do jogo) |
+| `OWNER_USER_ID` | `4416411445` |
+| `ADMIN_USER_IDS` | Opcional; IDs extras com painel (teto pela patente continua valendo) |
+| `CORS_ORIGIN` | `https://guisao455k-ux.github.io` (só se usar cópia no Pages) |
+| `DATABASE_PATH` | `/tmp/central-patentes.sqlite` no plano free |
+| `NODE_VERSION` | `22` |
+| `ROBLOX_OPEN_CLOUD_API_KEY` | **Futuro/opcional** — só se a rota Open Cloud for adotada; nunca no chat, navegador ou GitHub |
+
+### Roblox Open Cloud — o que o Gui precisaria criar (se essa rota for usada)
+
+Place `132320579715583`, Universe `10795369870`.
+
+1. Creator Dashboard → **Open Cloud → API Keys** → criar chave restrita ao
+   universe `10795369870`, apenas com os escopos de **DataStore** necessários
+   (leitura/escrita de entries) — nada além disso.
+2. Colocar a chave **somente** na variável `ROBLOX_OPEN_CLOUD_API_KEY` do
+   Render, pelo painel. Nunca colar no chat, no site ou no repositório.
+3. O DataStore real é `EB_PatentesDJ`, chave `tostring(userId)`, schema
+   `{n, cdp, divisoes, dv/dr, f, cf}`. Mesmo assim, a integração atual usa
+   a ponte com o servidor do jogo (`DJ_Dono`), que aplica as regras de
+   hierarquia do próprio jogo — escrever direto no DataStore por Open
+   Cloud pularia essas validações.
+
+### O que falta para fechar a integração real
+
+Os scripts reais já foram lidos no RuStudio (`DJ`, `DJ_Dono`): DataStore
+`EB_PatentesDJ`, hierarquia de 23 patentes + Civil + Dono (255), regras de
+`agir()`/`aplicarDivisao` e a ponte de fila já existente no `DJ_Dono` —
+este site foi alinhado a tudo isso. Falta só ligar e provar:
+
+1. Preencher `SITE` e `SEGREDO` no `DJ_Dono` (ver seção 3) com o segredo
+   igual ao `ROBLOX_BRIDGE_SECRET` do Render.
+2. Publicar o place (privado já basta), ligar **Allow HTTP Requests** e
+   testar com jogador online: alterar no site → conferir tag/patente no
+   jogo → status `done`. Sem esse teste, a sincronização ao vivo continua
+   **não provada**.
+
+### Como publicar esta versão
+
+Enviar `server.js`, `public/` e `test/` atualizados ao repositório
+`guisao455k-ux/eb-painel-patentes` (branch `main`); o Render redeploya
+sozinho pelo Blueprint. Conferir `/health` e testar login OAuth. Nenhum
+deploy foi feito nesta etapa de ajustes.
+
+### Testes desta etapa
+
+`npm test` — **79 passaram, 0 falharam** (Node local): sem registro, Civil
+real, patente intermediária, Sócio/Vice/Presidente/[E-D]/Sub-Criador/Criador
+com acesso, Marechal barrado, igual permitido, acima e mesmo nível negados,
+auto-promoção negada, CDP só [E-D]+, teto de posto de divisão igual ao
+jogo (1/2/3/4/5/5), remoção de divisão bloqueada, patentes inexistentes
+(Diretor/Comandante/Superintendente) recusadas, hierarquia do `/api/meta`
+com os índices reais do DJ, independência patente × divisão com várias
+divisões, sincronização bridge (fila → resultado `done`) e auditoria com
+anterior/nova/data.
+
+**Não testado com o jogo real**: aplicação de patente/divisão/CDP dentro do
+Roblox e sincronização ao vivo — dependem de preencher `SITE`/`SEGREDO` no
+`DJ_Dono`, publicar o place, ligar HTTP Requests e testar com jogador
+online. Nenhum deploy foi feito nesta etapa.
