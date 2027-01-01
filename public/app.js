@@ -18,8 +18,10 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function rankChip(p) {
+  if (!p.patente) return `<span class="rank-chip" style="--rank:#9aa3b2">${esc(p.registroMensagem || "Registro não encontrado.")}</span>`;
   return `<span class="rank-chip" style="--rank:${esc(p.patenteCor || "#c4b5fd")}">${esc(p.patente)}</span>`;
 }
+const registroTexto = (p) => p.registroMensagem || "Registro não encontrado.";
 function divisionChips(divisoes, removable = false) {
   if (!divisoes?.length) return '<span class="muted">Nenhuma divisão</span>';
   return divisoes.map((d) =>
@@ -43,13 +45,15 @@ function renderMe(p) {
   }
   $("myRank").innerHTML = rankChip(p);
   $("myDivisions").textContent = p.divisoes.length ? p.divisoes.map((d) => d.sigla).join(" · ") : "—";
-  $("myCdp").textContent = `${p.cdp}h`;
+  $("myCdp").textContent = p.cdp === null || p.cdp === undefined ? "—" : `${p.cdp}h`;
   $("fUsername").textContent = "@" + p.username;
   $("fDisplay").textContent = p.displayName;
   $("fId").textContent = p.id;
   $("fVerified").innerHTML = p.verificado
     ? '<span class="ok">✓ Verificada via OAuth Roblox</span>' : "Não verificada";
   $("fDivisions").innerHTML = divisionChips(p.divisoes);
+  const reg = $("fRegistro");
+  if (reg) reg.textContent = registroTexto(p);
   if (p.isAdmin) {
     $("navAdmin").classList.remove("hidden");
     $("navAudit").classList.remove("hidden");
@@ -65,12 +69,13 @@ function renderTarget(p) {
       ${rankChip(p)}</div>
     <div class="result-grid">
       <span>Divisões<b>${p.divisoes.length ? p.divisoes.map((d) => `${d.sigla} (${d.indice})`).join(", ") : "—"}</b></span>
-      <span>CDP<b>${p.cdp}h</b></span>
+      <span>CDP<b>${p.cdp === null || p.cdp === undefined ? "—" : p.cdp + "h"}</b></span>
+      <span>Registro<b>${esc(registroTexto(p))}</b></span>
       <span>Verificação<b>${p.verificado ? "OAuth ✓" : "Pendente"}</b></span>
     </div>`;
   $("actionArea").classList.remove("hidden");
   $("targetName").textContent = p.displayName;
-  $("targetMeta").textContent = `@${p.username} · ID ${p.id} · ${p.patente}`;
+  $("targetMeta").textContent = `@${p.username} · ID ${p.id} · ${p.patente || registroTexto(p)}`;
   $("targetInitial").textContent = (p.displayName || "?").slice(0, 1).toUpperCase();
   if (p.avatarUrl) {
     $("targetAvatar").src = p.avatarUrl;
@@ -80,11 +85,9 @@ function renderTarget(p) {
     $("targetAvatar").classList.add("hidden");
     $("targetInitial").classList.remove("hidden");
   }
-  $("rankSelect").value = p.patente;
-  $("cdpInput").value = p.cdp;
-  $("divisionChips").innerHTML = divisionChips(p.divisoes, true);
-  document.querySelectorAll("[data-remove-div]").forEach((btn) =>
-    btn.addEventListener("click", () => adminAction({ type: "division_remove", sigla: btn.dataset.removeDiv })));
+  $("rankSelect").value = p.patente || "Civil";
+  $("cdpInput").value = p.cdp ?? 0;
+  $("divisionChips").innerHTML = divisionChips(p.divisoes); // remoção não suportada pelo jogo
 }
 
 function adminMsg(text, ok = false) {
@@ -95,6 +98,12 @@ function adminMsg(text, ok = false) {
 
 async function adminAction(payload) {
   if (!TARGET) return;
+  const resumo = payload.type === "rank" ? `patente ${payload.value}`
+    : payload.type === "cdp" ? `CDP ${payload.value}h`
+    : payload.type === "division_add" ? `divisão ${payload.sigla} posto ${payload.indice}`
+    : `remover divisão ${payload.sigla}`;
+  if (!window.confirm(`Confirmar alteração de ${resumo} para @${TARGET.username}?`)) return;
+  adminMsg("Registrando alteração… Aguardando sincronização.", true);
   try {
     const data = await api("/api/admin/action", {
       method: "POST",
@@ -115,7 +124,9 @@ async function loadAudit() {
       <div class="audit-row">
         <span class="audit-action">${esc(a.action)}</span>
         <div><strong>${esc(a.actorName || a.actorId)}</strong> → ${esc(a.targetName || a.targetId || "—")}
-        <small>${esc(JSON.stringify(a.details))}</small></div>
+        <small>${esc(a.details?.patenteAnterior !== undefined || a.details?.patenteNova !== undefined
+          ? `Patente: ${a.details.patenteAnterior || "sem registro"} → ${a.details.patenteNova || "—"}`
+          : JSON.stringify(a.details))}</small></div>
         <time>${new Date(a.createdAt * 1000).toLocaleString("pt-BR")}</time>
       </div>`).join("") : '<p class="muted">Nenhum registro ainda.</p>';
   } catch (e) {
@@ -168,9 +179,9 @@ $("searchForm").addEventListener("submit", async (e) => {
   if (!username) return;
   adminMsg("Pesquisando no Roblox…", true);
   try {
-    const { player } = await api(`/api/admin/search?username=${encodeURIComponent(username)}`);
+    const { player, message } = await api(`/api/admin/search?username=${encodeURIComponent(username)}`);
     renderTarget(player);
-    adminMsg(`Jogador encontrado: @${player.username} (ID ${player.id}).`, true);
+    adminMsg(`${message || registroTexto(player)} @${player.username} (ID ${player.id}).`, player.registroStatus === "encontrado");
   } catch (err) { adminMsg(err.message); }
 });
 $("clearTarget").addEventListener("click", () => {
