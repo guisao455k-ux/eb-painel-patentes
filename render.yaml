@@ -20,3 +20,6 @@ services:
         sync: false
       - key: OWNER_USER_ID
         value: "4416411445"
+        
+      - key: NODE_VERSION        
+        value: "22"
