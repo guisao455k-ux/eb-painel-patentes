@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: eb-patentes-api
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_PATH
+        value: /tmp/eb-patentes.sqlite
+      - key: ROBLOX_BRIDGE_SECRET
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        sync: false
+      - key: OWNER_USER_ID
+        value: "4416411445"
