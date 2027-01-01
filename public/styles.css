@@ -1,24 +1,24 @@
 :root{
-  --bg:#0d0a1a; --bg2:#14102a; --card:rgba(30,24,58,.72); --card2:rgba(38,30,72,.85);
-  --line:rgba(167,139,250,.22); --text:#f1eefc; --muted:#b3a9d6; --lav:#c4b5fd;
+  --bg:#04070a; --bg2:#07130d; --card:rgba(10,20,15,.88); --card2:rgba(13,26,19,.94);
+  --line:rgba(74,222,128,.16); --text:#eef5f0; --muted:#9db8a8; --lav:#c4b5fd;
   --violet:#8b5cf6; --violet2:#a78bfa; --ok:#4ade80; --err:#fb7185; --warn:#fbbf24;
   --radius:18px; --shadow:0 24px 60px rgba(0,0,0,.45);
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;min-height:100vh;color:var(--text);background:
-  radial-gradient(1100px 600px at 85% -10%,rgba(139,92,246,.28),transparent 60%),
-  radial-gradient(900px 500px at -10% 110%,rgba(124,58,237,.20),transparent 60%),
-  linear-gradient(160deg,var(--bg),var(--bg2) 55%,#0a0817);
+  radial-gradient(1000px 560px at 85% -10%,rgba(20,83,45,.35),transparent 62%),
+  radial-gradient(860px 480px at -10% 110%,rgba(6,40,24,.45),transparent 62%),
+  linear-gradient(160deg,#030605,var(--bg2) 55%,#020403);
   font-family:"DM Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 h1,h2{font-family:Manrope,"DM Sans",sans-serif;letter-spacing:-.02em}
 .hidden{display:none!important}
-.ambient{position:fixed;border-radius:50%;filter:blur(90px);pointer-events:none;opacity:.5;z-index:0}
+.ambient{display:none}
 .ambient-a{width:420px;height:420px;background:#6d28d9;top:-160px;right:-120px}
 .ambient-b{width:360px;height:360px;background:#4c1d95;bottom:-160px;left:-120px}
 .topbar{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:center;
   padding:18px clamp(16px,4vw,44px);border-bottom:1px solid var(--line);
-  backdrop-filter:blur(14px);background:rgba(13,10,26,.55)}
+  background:rgba(4,10,7,.92)}
 .brand{display:flex;gap:14px;align-items:center;color:var(--text);text-decoration:none}
 .brand-mark{position:relative;width:48px;height:48px;border-radius:14px;display:grid;place-items:center;
   background:linear-gradient(145deg,#7c3aed,#4c1d95);border:1px solid rgba(196,181,253,.5);
